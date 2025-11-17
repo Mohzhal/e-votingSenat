@@ -14,7 +14,7 @@ if (empty($_SESSION['csrf_token'])) {
 
 $csrf = $_SESSION['csrf_token'];
 
-// Ambil semua settings
+// Ambil semua settings dengan prepared statement
 $settings_result = mysqli_query($conn, "SELECT k, v FROM settings");
 $settings = [];
 while ($row = mysqli_fetch_assoc($settings_result)) {
@@ -27,34 +27,61 @@ $email_admin = $settings['email_admin'] ?? '';
 // Proses form
 if ($_SERVER['REQUEST_METHOD'] == "POST") {
     // CSRF Check
-    if ($_POST['csrf_token'] !== $_SESSION['csrf_token']) {
+    if (!isset($_POST['csrf_token']) || $_POST['csrf_token'] !== $_SESSION['csrf_token']) {
         die("CSRF Verification Failed!");
     }
 
+    // Handle voting action (buka/tutup)
     if (isset($_POST['voting_action'])) {
         $new_status = $_POST['voting_action'] === 'open' ? '1' : '0';
-        mysqli_query($conn, "UPDATE settings SET v='$new_status' WHERE k='voting_open'");
-        $voting_status = intval($new_status);
         
-        echo "<script>alert('Status voting berhasil " . ($new_status === '1' ? 'dibuka' : 'ditutup') . "');</script>";
-    }
-
-    if (isset($_POST['update_email'])) {
-        $new_email = mysqli_real_escape_string($conn, $_POST['email_admin']);
-        mysqli_query($conn, "UPDATE settings SET v='$new_email' WHERE k='email_admin'");
-        $email_admin = $new_email;
+        // Gunakan prepared statement untuk keamanan
+        $stmt = $conn->prepare("UPDATE settings SET v=? WHERE k='voting_open'");
+        $stmt->bind_param("s", $new_status);
         
-        echo "<script>alert('Email admin berhasil diperbarui');</script>";
-    }
-
-    if (isset($_POST['update_settings'])) {
-        foreach ($_POST['settings'] as $key => $value) {
-            $value = mysqli_real_escape_string($conn, $value);
-            mysqli_query($conn, "UPDATE settings SET v='$value' WHERE k='$key'");
+        if ($stmt->execute()) {
+            $voting_status = intval($new_status);
+            $_SESSION['success_message'] = 'Status voting berhasil ' . ($new_status === '1' ? 'dibuka' : 'ditutup');
+        } else {
+            $_SESSION['error_message'] = 'Gagal mengubah status voting';
         }
-        echo "<script>alert('Pengaturan berhasil diperbarui');</script>";
+        
+        $stmt->close();
+        
+        // Redirect untuk refresh data
+        header("Location: settings.php");
+        exit;
+    }
+
+    // Handle email update
+    if (isset($_POST['update_email'])) {
+        $new_email = trim($_POST['email_admin']);
+        
+        if (filter_var($new_email, FILTER_VALIDATE_EMAIL)) {
+            $stmt = $conn->prepare("UPDATE settings SET v=? WHERE k='email_admin'");
+            $stmt->bind_param("s", $new_email);
+            
+            if ($stmt->execute()) {
+                $email_admin = $new_email;
+                $_SESSION['success_message'] = 'Email admin berhasil diperbarui';
+            } else {
+                $_SESSION['error_message'] = 'Gagal memperbarui email admin';
+            }
+            
+            $stmt->close();
+        } else {
+            $_SESSION['error_message'] = 'Format email tidak valid';
+        }
+        
+        header("Location: settings.php");
+        exit;
     }
 }
+
+// Ambil pesan notifikasi jika ada
+$success_message = $_SESSION['success_message'] ?? '';
+$error_message = $_SESSION['error_message'] ?? '';
+unset($_SESSION['success_message'], $_SESSION['error_message']);
 ?>
 
 <!DOCTYPE html>
@@ -75,6 +102,40 @@ if ($_SERVER['REQUEST_METHOD'] == "POST") {
             font-family: 'Poppins', sans-serif;
             background: #f0f2f5;
             overflow-x: hidden;
+        }
+
+        /* NOTIFICATION STYLES */
+        .notification {
+            position: fixed;
+            top: 20px;
+            right: 20px;
+            padding: 15px 25px;
+            border-radius: 10px;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.2);
+            z-index: 9999;
+            animation: slideIn 0.3s ease;
+            max-width: 400px;
+        }
+
+        .notification.success {
+            background: linear-gradient(135deg, #10b981 0%, #059669 100%);
+            color: white;
+        }
+
+        .notification.error {
+            background: linear-gradient(135deg, #ef4444 0%, #dc2626 100%);
+            color: white;
+        }
+
+        @keyframes slideIn {
+            from {
+                transform: translateX(400px);
+                opacity: 0;
+            }
+            to {
+                transform: translateX(0);
+                opacity: 1;
+            }
         }
 
         /* SIDEBAR */
@@ -477,6 +538,19 @@ if ($_SERVER['REQUEST_METHOD'] == "POST") {
     </style>
 </head>
 <body>
+    <!-- NOTIFICATION -->
+    <?php if ($success_message): ?>
+        <div class="notification success" id="notification">
+            ✅ <?= htmlspecialchars($success_message) ?>
+        </div>
+    <?php endif; ?>
+
+    <?php if ($error_message): ?>
+        <div class="notification error" id="notification">
+            ❌ <?= htmlspecialchars($error_message) ?>
+        </div>
+    <?php endif; ?>
+
     <!-- SIDEBAR -->
     <div class="sidebar">
         <div class="sidebar-header">
@@ -563,7 +637,7 @@ if ($_SERVER['REQUEST_METHOD'] == "POST") {
                         </div>
                     </div>
                     
-                    <form method="POST">
+                    <form method="POST" onsubmit="return confirmAction(event)">
                         <input type="hidden" name="csrf_token" value="<?= $csrf ?>">
                         
                         <div class="control-buttons">
@@ -640,7 +714,7 @@ if ($_SERVER['REQUEST_METHOD'] == "POST") {
                         </div>
                         <div class="info-item">
                             <div class="info-label">Waktu Server</div>
-                            <div class="info-value">
+                            <div class="info-value" id="serverTime">
                                 <?= date('d M Y H:i:s') ?>
                             </div>
                         </div>
@@ -683,6 +757,21 @@ if ($_SERVER['REQUEST_METHOD'] == "POST") {
     </div>
 
     <script>
+        // Konfirmasi sebelum mengubah status voting
+        function confirmAction(event) {
+            const button = event.submitter;
+            const action = button.value;
+            let message = '';
+            
+            if (action === 'open') {
+                message = '✅ Apakah Anda yakin ingin MEMBUKA voting?\n\nMahasiswa akan dapat melakukan voting setelah ini.';
+            } else {
+                message = '⚠️ Apakah Anda yakin ingin MENUTUP voting?\n\nMahasiswa tidak akan dapat melakukan voting setelah ini.';
+            }
+            
+            return confirm(message);
+        }
+
         function showResetConfirmation() {
             if (confirm('⚠️ PERINGATAN!\n\nAnda akan menghapus semua data voting. Tindakan ini tidak dapat dibatalkan!\n\nData yang akan dihapus:\n• Semua hasil voting\n• Data pemilihan\n\nApakah Anda yakin?')) {
                 alert('Fitur reset data voting akan diimplementasikan di sini.');
@@ -697,11 +786,23 @@ if ($_SERVER['REQUEST_METHOD'] == "POST") {
             }
         }
 
+        // Auto hide notification after 5 seconds
+        const notification = document.getElementById('notification');
+        if (notification) {
+            setTimeout(() => {
+                notification.style.animation = 'slideIn 0.3s ease reverse';
+                setTimeout(() => {
+                    notification.remove();
+                }, 300);
+            }, 5000);
+        }
+
         // Auto refresh waktu setiap detik
         function updateTime() {
             const now = new Date();
-            document.querySelector('.info-item:nth-child(3) .info-value').textContent = 
-                now.toLocaleDateString('id-ID', { 
+            const timeElement = document.getElementById('serverTime');
+            if (timeElement) {
+                timeElement.textContent = now.toLocaleDateString('id-ID', { 
                     day: '2-digit', 
                     month: 'short', 
                     year: 'numeric',
@@ -709,6 +810,7 @@ if ($_SERVER['REQUEST_METHOD'] == "POST") {
                     minute: '2-digit',
                     second: '2-digit'
                 });
+            }
         }
         
         setInterval(updateTime, 1000);

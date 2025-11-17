@@ -2,17 +2,29 @@
 session_start();
 require "../config.php";
 
-// Redirect jika sudah login
+// Jika user sudah login, cek apakah sudah vote
 if (isset($_SESSION['user_id'])) {
-    header("Location: vote.php");
-    exit;
+    // Cek apakah user sudah melakukan voting
+    $user_id = $_SESSION['user_id'];
+    $check_vote = mysqli_query($conn, "SELECT id FROM votes WHERE user_id = '$user_id'");
+    
+    if (mysqli_num_rows($check_vote) > 0) {
+        // Sudah vote, redirect ke halaman hasil/terima kasih
+        header("Location: vote.php");
+        exit;
+    }
+    // Jika belum vote, lanjut ke form login (biarkan user login ulang atau lanjut)
 }
 
-$set = mysqli_fetch_assoc(mysqli_query($conn, "SELECT voting_open FROM settings WHERE id=1"));
-if ($set['voting_open'] == 0) {
-    die("<h2>Voting telah ditutup oleh admin.</h2>");
-}
+// Query settings menggunakan struktur key-value (k, v)
+$result = mysqli_query($conn, "SELECT v FROM settings WHERE k='voting_open'");
 
+if ($result && mysqli_num_rows($result) > 0) {
+    $row = mysqli_fetch_assoc($result);
+    if ($row['v'] == '0') {
+        die("<h2>Voting telah ditutup oleh admin.</h2>");
+    }
+}
 
 $error = "";
 
@@ -28,10 +40,28 @@ if ($_POST) {
 
     if ($result->num_rows == 1) {
         $row = $result->fetch_assoc();
-        $_SESSION['user_id'] = $row['id'];
         
-        header("Location: vote.php");
-        exit;
+        // Cek apakah user sudah pernah vote
+        $check_voted = $conn->prepare("SELECT id FROM votes WHERE user_id = ?");
+        $check_voted->bind_param("i", $row['id']);
+        $check_voted->execute();
+        $voted_result = $check_voted->get_result();
+        
+        if ($voted_result->num_rows > 0) {
+            // Sudah vote
+            $_SESSION['user_id'] = $row['id'];
+            $_SESSION['already_voted'] = true;
+            header("Location: vote.php");
+            exit;
+        } else {
+            // Belum vote, set session dan redirect
+            $_SESSION['user_id'] = $row['id'];
+            $_SESSION['username'] = $row['username'];
+            header("Location: vote.php");
+            exit;
+        }
+        
+        $check_voted->close();
     } else {
         $error = "Username atau NIM salah!";
     }
@@ -92,44 +122,14 @@ if ($_POST) {
             padding: 40px;
         }
 
-        .login-options {
-            display: flex;
-            gap: 15px;
-            margin-bottom: 30px;
-        }
-
-        .option-btn {
-            flex: 1;
-            padding: 15px;
-            border: 2px solid #e0e0e0;
-            border-radius: 10px;
-            background: white;
-            cursor: pointer;
-            transition: all 0.3s;
-            text-align: center;
-            text-decoration: none;
-            color: #333;
-            font-weight: 600;
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            gap: 8px;
-        }
-
-        .option-btn:hover {
-            border-color: #667eea;
-            background: #f8f9ff;
-            transform: translateY(-2px);
-        }
-
-        .option-btn.active {
-            border-color: #667eea;
-            background: #f8f9ff;
-        }
-
-        .option-btn svg {
-            width: 30px;
-            height: 30px;
+        .info-box {
+            background: #e3f2fd;
+            border-left: 4px solid #2196F3;
+            padding: 12px;
+            margin-bottom: 20px;
+            border-radius: 5px;
+            font-size: 14px;
+            color: #1976D2;
         }
 
         .form-group {
@@ -234,6 +234,35 @@ if ($_POST) {
             margin-right: 8px;
         }
 
+        .back-link {
+            display: inline-block;
+            margin-bottom: 20px;
+            color: white;
+            text-decoration: none;
+            font-size: 14px;
+            padding: 8px 16px;
+            background: rgba(255, 255, 255, 0.2);
+            border-radius: 5px;
+            transition: all 0.3s;
+        }
+
+        .back-link:hover {
+            background: rgba(255, 255, 255, 0.3);
+        }
+
+        .logout-link {
+            display: block;
+            text-align: center;
+            margin-top: 15px;
+            color: #999;
+            text-decoration: none;
+            font-size: 13px;
+        }
+
+        .logout-link:hover {
+            color: #667eea;
+        }
+
         @media (max-width: 480px) {
             .login-container {
                 margin: 10px;
@@ -252,11 +281,18 @@ if ($_POST) {
 <body>
     <div class="login-container">
         <div class="login-header">
+            <a href="../index.php" class="back-link">← Kembali</a>
             <h2>🗳️ E-Voting</h2>
             <p>Silakan login untuk melakukan voting</p>
         </div>
 
         <div class="login-body">
+            <?php if (isset($_SESSION['user_id'])): ?>
+                <div class="info-box">
+                    ℹ️ Anda sudah login sebelumnya. Silakan lanjutkan ke halaman voting atau login ulang.
+                </div>
+            <?php endif; ?>
+
             <?php if ($error): ?>
                 <div class="error-message">
                     ❌ <?php echo htmlspecialchars($error); ?>
@@ -293,6 +329,10 @@ if ($_POST) {
                     Login
                 </button>
             </form>
+
+            <?php if (isset($_SESSION['user_id'])): ?>
+                <a href="logout.php" class="logout-link">Logout dari session sebelumnya</a>
+            <?php endif; ?>
 
             <div class="divider">
                 <span>ATAU</span>

@@ -198,7 +198,7 @@ if ($set['v'] == "0") {
             </div>
 
             <div class="button-group">
-                <a href="logout.php" class="btn btn-primary">
+                <a href="login.php" class="btn btn-primary">
                     🔐 Logout
                 </a>
                 <a href="../index.php" class="btn btn-secondary">
@@ -494,7 +494,7 @@ if (mysqli_num_rows($cek) > 0) {
             </div>
 
             <div class="button-group">
-                <a href="logout.php" class="btn btn-primary">
+                <a href="login.php" class="btn btn-primary">
                     🔐 Logout
                 </a>
                 <a href="../index.php" class="btn btn-secondary">

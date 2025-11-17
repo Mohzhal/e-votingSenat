@@ -8,12 +8,95 @@ if (!isset($_SESSION['admin'])) {
 require "../config.php";
 require "../functions.php";
 
+// Include QR Code library
+require_once '../vendor/autoload.php';
+
 // ===== DELETE USER =====
 if (isset($_GET['delete'])) {
     $id = intval($_GET['delete']);
-    mysqli_query($conn, "DELETE FROM users WHERE id=$id");
-    header("Location: users.php");
-    exit;
+    
+    mysqli_begin_transaction($conn);
+    
+    try {
+        $get_nim = mysqli_query($conn, "SELECT nim FROM users WHERE id = $id");
+        $user_data = mysqli_fetch_assoc($get_nim);
+        
+        $delete_votes = mysqli_query($conn, "DELETE FROM votes WHERE user_id = $id");
+        $delete_user = mysqli_query($conn, "DELETE FROM users WHERE id = $id");
+        
+        if ($user_data) {
+            $qr_file = "../uploads/qr/" . $user_data['nim'] . ".png";
+            if (file_exists($qr_file)) {
+                unlink($qr_file);
+            }
+        }
+        
+        mysqli_commit($conn);
+        header("Location: users.php?deleted=1");
+        exit;
+        
+    } catch (Exception $e) {
+        mysqli_rollback($conn);
+        $error_msg = "Gagal menghapus mahasiswa: " . $e->getMessage();
+    }
+}
+
+// ===== GENERATE QR CODE =====
+if (isset($_GET['generate_qr'])) {
+    $user_id = intval($_GET['generate_qr']);
+    
+    $stmt = $conn->prepare("SELECT nim, username, qr_token FROM users WHERE id = ?");
+    $stmt->bind_param("i", $user_id);
+    $stmt->execute();
+    $result = $stmt->get_result();
+    
+    if ($result->num_rows > 0) {
+        $user = $result->fetch_assoc();
+        
+        try {
+            if (empty($user['qr_token'])) {
+                $qr_token = bin2hex(random_bytes(16));
+                $update_token = $conn->prepare("UPDATE users SET qr_token = ? WHERE id = ?");
+                $update_token->bind_param("si", $qr_token, $user_id);
+                $update_token->execute();
+            } else {
+                $qr_token = $user['qr_token'];
+            }
+            
+            $qr_data = json_encode([
+                'nim' => $user['nim'],
+                'token' => $qr_token,
+                'type' => 'evoting_login'
+            ]);
+            
+            $qr = \Endroid\QrCode\QrCode::create($qr_data)
+                ->setSize(400)
+                ->setMargin(10);
+            
+            $writer = new \Endroid\QrCode\Writer\PngWriter();
+            $result_qr = $writer->write($qr);
+            
+            $upload_dir = '../uploads/qr/';
+            if (!file_exists($upload_dir)) {
+                mkdir($upload_dir, 0777, true);
+            }
+            
+            $qr_filename = $user['nim'] . '.png';
+            $qr_path = $upload_dir . $qr_filename;
+            $result_qr->saveToFile($qr_path);
+            
+            $msg = "QR Code berhasil di-generate untuk <strong>" . htmlspecialchars($user['username']) . "</strong>!";
+            
+        } catch (Exception $e) {
+            $error_msg = "Gagal generate QR Code: " . $e->getMessage();
+        }
+    } else {
+        $error_msg = "User tidak ditemukan!";
+    }
+}
+
+if (isset($_GET['deleted'])) {
+    $msg = "Mahasiswa berhasil dihapus beserta data voting-nya!";
 }
 
 // ===== ADD USER =====
@@ -23,24 +106,55 @@ if ($_POST && isset($_POST['add_user'])) {
     $email = trim($_POST['email']);
     $phone = trim($_POST['phone']);
 
-    // Cek apakah NIM sudah ada
     $check_stmt = $conn->prepare("SELECT id FROM users WHERE nim = ?");
     $check_stmt->bind_param("s", $nim);
     $check_stmt->execute();
     $check_result = $check_stmt->get_result();
 
     if ($check_result->num_rows > 0) {
-        // NIM sudah ada
         $error_msg = "NIM <strong>$nim</strong> sudah terdaftar! Gunakan NIM lain.";
     } else {
-        // NIM belum ada → lanjut insert
         try {
-            $stmt = $conn->prepare("INSERT INTO users (username, nim, email, phone) VALUES (?, ?, ?, ?)");
-            $stmt->bind_param("ssss", $username, $nim, $email, $phone);
+            $qr_token = bin2hex(random_bytes(16));
+            
+            $stmt = $conn->prepare("INSERT INTO users (username, nim, email, phone, qr_token) VALUES (?, ?, ?, ?, ?)");
+            $stmt->bind_param("sssss", $username, $nim, $email, $phone, $qr_token);
             $stmt->execute();
-
+            
+            $new_user_id = $conn->insert_id;
             $msg = "Mahasiswa <strong>$username</strong> berhasil ditambahkan!";
             $stmt->close();
+            
+            // Auto-generate QR Code
+            try {
+                $qr_data = json_encode([
+                    'nim' => $nim,
+                    'token' => $qr_token,
+                    'type' => 'evoting_login'
+                ]);
+                
+                $qr = \Endroid\QrCode\QrCode::create($qr_data)
+                    ->setSize(400)
+                    ->setMargin(10);
+                
+                $writer = new \Endroid\QrCode\Writer\PngWriter();
+                $result_qr = $writer->write($qr);
+                
+                $upload_dir = '../uploads/qr/';
+                if (!file_exists($upload_dir)) {
+                    mkdir($upload_dir, 0777, true);
+                }
+                
+                $qr_filename = $nim . '.png';
+                $qr_path = $upload_dir . $qr_filename;
+                $result_qr->saveToFile($qr_path);
+                
+                $msg .= " QR Code berhasil di-generate otomatis.";
+                
+            } catch (Exception $e) {
+                $msg .= " Namun gagal generate QR Code: " . $e->getMessage();
+            }
+            
         } catch (mysqli_sql_exception $e) {
             $error_msg = "Gagal menambahkan mahasiswa: " . $e->getMessage();
         }
@@ -49,7 +163,6 @@ if ($_POST && isset($_POST['add_user'])) {
     $check_stmt->close();
 }
 
-// LOAD DATA
 $q = mysqli_query($conn, "SELECT * FROM users ORDER BY id DESC");
 $total_users = mysqli_num_rows($q);
 ?>
@@ -67,7 +180,6 @@ $total_users = mysqli_num_rows($q);
             box-sizing: border-box;
         }
 
-       
         body {
             font-family: 'Poppins', sans-serif;
             background: #f0f2f5;
@@ -228,9 +340,7 @@ $total_users = mysqli_num_rows($q);
             box-shadow: 0 4px 15px rgba(59, 130, 246, 0.3);
         }
 
-        .success-alert {
-            background: linear-gradient(135deg, #10b981 0%, #059669 100%);
-            color: white;
+        .success-alert, .error-alert {
             padding: 15px 20px;
             border-radius: 12px;
             margin-bottom: 25px;
@@ -238,8 +348,19 @@ $total_users = mysqli_num_rows($q);
             align-items: center;
             gap: 12px;
             font-weight: 500;
-            box-shadow: 0 4px 15px rgba(16, 185, 129, 0.3);
             animation: slideIn 0.5s ease;
+        }
+
+        .success-alert {
+            background: linear-gradient(135deg, #10b981 0%, #059669 100%);
+            color: white;
+            box-shadow: 0 4px 15px rgba(16, 185, 129, 0.3);
+        }
+
+        .error-alert {
+            background: linear-gradient(135deg, #ef4444 0%, #dc2626 100%);
+            color: white;
+            box-shadow: 0 4px 15px rgba(239, 68, 68, 0.3);
         }
 
         @keyframes slideIn {
@@ -351,7 +472,7 @@ $total_users = mysqli_num_rows($q);
             box-shadow: 0 6px 20px rgba(30, 64, 175, 0.4);
         }
 
-        /* TABLE STYLES */
+        /* TABLE */
         .table-controls {
             display: flex;
             justify-content: space-between;
@@ -418,14 +539,6 @@ $total_users = mysqli_num_rows($q);
             letter-spacing: 0.5px;
         }
 
-        th:first-child {
-            border-radius: 12px 0 0 0;
-        }
-
-        th:last-child {
-            border-radius: 0 12px 0 0;
-        }
-
         td {
             padding: 16px;
             border-bottom: 1px solid #f1f5f9;
@@ -439,10 +552,6 @@ $total_users = mysqli_num_rows($q);
 
         tbody tr:hover {
             background: #f8fafc;
-        }
-
-        tbody tr:last-child td {
-            border-bottom: none;
         }
 
         .user-id {
@@ -475,8 +584,7 @@ $total_users = mysqli_num_rows($q);
             flex-wrap: wrap;
         }
 
-        .btn-qr {
-            background: linear-gradient(135deg, #10b981 0%, #059669 100%);
+        .btn-generate, .btn-qr, .btn-send, .btn-delete {
             color: white;
             padding: 8px 12px;
             border-radius: 8px;
@@ -491,57 +599,51 @@ $total_users = mysqli_num_rows($q);
             cursor: pointer;
         }
 
-        .btn-qr:hover {
-            transform: translateY(-2px);
-            box-shadow: 0 4px 12px rgba(16, 185, 129, 0.4);
+        .btn-generate {
+            background: linear-gradient(135deg, #f59e0b 0%, #d97706 100%);
+        }
+
+        .btn-qr {
+            background: linear-gradient(135deg, #10b981 0%, #059669 100%);
         }
 
         .btn-send {
             background: linear-gradient(135deg, #3b82f6 0%, #2563eb 100%);
-            color: white;
-            padding: 8px 12px;
-            border-radius: 8px;
-            font-size: 12px;
-            font-weight: 600;
-            display: inline-flex;
-            align-items: center;
-            gap: 6px;
-            transition: all 0.3s ease;
-            border: none;
-            cursor: pointer;
-        }
-
-        .btn-send:hover {
-            transform: translateY(-2px);
-            box-shadow: 0 4px 12px rgba(59, 130, 246, 0.4);
         }
 
         .btn-send.sent {
             background: linear-gradient(135deg, #10b981 0%, #059669 100%);
             cursor: default;
-        }
-
-        .btn-send.sent:hover {
-            transform: none;
+            opacity: 0.8;
         }
 
         .btn-delete {
             background: linear-gradient(135deg, #ef4444 0%, #dc2626 100%);
-            color: white;
-            padding: 8px 12px;
-            border-radius: 8px;
-            text-decoration: none;
-            font-size: 12px;
-            font-weight: 600;
-            transition: all 0.3s ease;
-            display: inline-flex;
-            align-items: center;
-            gap: 6px;
         }
 
-        .btn-delete:hover {
+        .btn-generate:hover, .btn-qr:hover, .btn-send:hover:not(.sent), .btn-delete:hover {
             transform: translateY(-2px);
-            box-shadow: 0 4px 12px rgba(239, 68, 68, 0.4);
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
+        }
+
+        .qr-status {
+            display: inline-block;
+            padding: 4px 10px;
+            border-radius: 6px;
+            font-size: 11px;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+        }
+
+        .qr-status.ready {
+            background: #d1fae5;
+            color: #065f46;
+        }
+
+        .qr-status.pending {
+            background: #fef3c7;
+            color: #92400e;
         }
 
         .no-data {
@@ -561,7 +663,7 @@ $total_users = mysqli_num_rows($q);
             color: #1a365d;
         }
 
-        /* Toast Notification */
+        /* Toast */
         .toast {
             position: fixed;
             bottom: 30px;
@@ -575,6 +677,7 @@ $total_users = mysqli_num_rows($q);
             gap: 15px;
             z-index: 9999;
             animation: slideUp 0.3s ease;
+            min-width: 300px;
         }
 
         .toast.show {
@@ -587,6 +690,16 @@ $total_users = mysqli_num_rows($q);
 
         .toast.error {
             border-left: 4px solid #ef4444;
+        }
+
+        .toast-icon {
+            font-size: 24px;
+        }
+
+        .toast-message {
+            flex: 1;
+            color: #1e293b;
+            font-weight: 500;
         }
 
         @keyframes slideUp {
@@ -607,27 +720,14 @@ $total_users = mysqli_num_rows($q);
             .main-content {
                 margin-left: 0;
             }
-            .form-grid {
-                grid-template-columns: 1fr;
-            }
-            .table-controls {
-                flex-direction: column;
-                align-items: stretch;
-            }
-            .search-box {
-                max-width: 100%;
-            }
-            .action-buttons {
-                flex-direction: column;
-            }
         }
     </style>
 </head>
 <body>
     <!-- Toast Notification -->
     <div id="toast" class="toast">
-        <span id="toastIcon"></span>
-        <span id="toastMessage"></span>
+        <span id="toastIcon" class="toast-icon"></span>
+        <span id="toastMessage" class="toast-message"></span>
     </div>
 
     <!-- SIDEBAR -->
@@ -716,13 +816,20 @@ $total_users = mysqli_num_rows($q);
             </div>
         <?php endif; ?>
 
+        <?php if(isset($error_msg)): ?>
+            <div class="error-alert">
+                <span style="font-size: 20px;">⚠️</span>
+                <span><?= $error_msg ?></span>
+            </div>
+        <?php endif; ?>
+
         <!-- FORM TAMBAH MAHASISWA -->
         <div class="card">
             <div class="card-header">
                 <div class="card-icon">➕</div>
                 <div>
                     <h2>Tambah Mahasiswa Baru</h2>
-                    <p style="color: #64748b; font-size: 13px; margin-top: 5px;">Daftarkan mahasiswa yang berhak memilih</p>
+                    <p style="color: #64748b; font-size: 13px; margin-top: 5px;">Daftarkan mahasiswa yang berhak memilih (QR Code akan di-generate otomatis)</p>
                 </div>
             </div>
             <form method="POST">
@@ -734,10 +841,7 @@ $total_users = mysqli_num_rows($q);
                             <span>Username</span>
                             <span class="required">*</span>
                         </label>
-                        <input name="username" 
-                               type="text" 
-                               placeholder="Masukkan username mahasiswa" 
-                               required>
+                        <input name="username" type="text" placeholder="Masukkan username mahasiswa" required>
                     </div>
                     <div class="form-group">
                         <label>
@@ -745,28 +849,21 @@ $total_users = mysqli_num_rows($q);
                             <span>NIM</span>
                             <span class="required">*</span>
                         </label>
-                        <input name="nim" 
-                               type="text" 
-                               placeholder="Masukkan NIM mahasiswa" 
-                               required>
+                        <input name="nim" type="text" placeholder="Masukkan NIM mahasiswa" required>
                     </div>
                     <div class="form-group">
                         <label>
                             <span>✉️</span>
                             <span>Email</span>
                         </label>
-                        <input name="email" 
-                               type="email" 
-                               placeholder="contoh@email.com">
+                        <input name="email" type="email" placeholder="contoh@email.com">
                     </div>
                     <div class="form-group">
                         <label>
                             <span>📱</span>
                             <span>No. WhatsApp</span>
                         </label>
-                        <input name="phone" 
-                               type="text" 
-                               placeholder="08xxxxxxxxxx">
+                        <input name="phone" type="text" placeholder="08xxxxxxxxxx">
                     </div>
                 </div>
                 <button type="submit" class="btn-primary">
@@ -789,10 +886,7 @@ $total_users = mysqli_num_rows($q);
             <div class="table-controls">
                 <div class="search-box">
                     <span class="search-icon">🔍</span>
-                    <input type="text" 
-                           id="searchInput" 
-                           placeholder="Cari berdasarkan nama, NIM, atau email..." 
-                           onkeyup="searchTable()">
+                    <input type="text" id="searchInput" placeholder="Cari berdasarkan nama, NIM, atau email..." onkeyup="searchTable()">
                 </div>
             </div>
 
@@ -806,6 +900,7 @@ $total_users = mysqli_num_rows($q);
                                 <th>NIM</th>
                                 <th>Email</th>
                                 <th>WhatsApp</th>
+                                <th>Status QR</th>
                                 <th>Aksi</th>
                             </tr>
                         </thead>
@@ -813,58 +908,76 @@ $total_users = mysqli_num_rows($q);
                             <?php 
                             mysqli_data_seek($q, 0);
                             while($row = mysqli_fetch_assoc($q)): 
+                                $qr_file = "../uploads/qr/" . $row['nim'] . ".png";
+                                $qr_exists = file_exists($qr_file);
                             ?>
                             <tr>
                                 <td>
                                     <span class="user-id">#<?= $row['id'] ?></span>
                                 </td>
                                 <td>
-                                    <span class="user-name"><?= esc($row['username']) ?></span>
+                                    <span class="user-name"><?= htmlspecialchars($row['username']) ?></span>
                                 </td>
                                 <td>
-                                    <span class="user-nim"><?= esc($row['nim']) ?></span>
+                                    <span class="user-nim"><?= htmlspecialchars($row['nim']) ?></span>
                                 </td>
                                 <td>
-                                    <span class="user-email"><?= esc($row['email']) ?: '-' ?></span>
+                                    <span class="user-email"><?= htmlspecialchars($row['email']) ?: '-' ?></span>
                                 </td>
                                 <td>
-                                    <span class="user-email"><?= esc($row['phone']) ?: '-' ?></span>
+                                    <span class="user-email"><?= htmlspecialchars($row['phone']) ?: '-' ?></span>
+                                </td>
+                                <td>
+                                    <?php if($qr_exists): ?>
+                                        <span class="qr-status ready">✓ Ready</span>
+                                    <?php else: ?>
+                                        <span class="qr-status pending">⏳ Pending</span>
+                                    <?php endif; ?>
                                 </td>
                                 <td>
                                     <div class="action-buttons">
-                                        <?php 
-                                        $qr_file = "../uploads/qr/" . $row['nim'] . ".png";
-                                        if(file_exists($qr_file)): 
-                                        ?>
+                                        <?php if($qr_exists): ?>
                                             <a href="<?= $qr_file ?>" 
                                                class="btn-qr"
-                                               download>
+                                               download
+                                               title="Download QR Code">
                                                <span>📥</span>
                                                <span>QR</span>
                                             </a>
 
                                             <?php if(!empty($row['email'])): ?>
-                                                <button class="btn-send <?= $row['email_sent'] ? 'sent' : '' ?>" 
+                                                <button class="btn-send <?= !empty($row['email_sent']) ? 'sent' : '' ?>" 
                                                         onclick="sendQR(<?= $row['id'] ?>, 'email')"
-                                                        id="emailBtn<?= $row['id'] ?>">
-                                                    <span><?= $row['email_sent'] ? '✓' : '📧' ?></span>
-                                                    <span><?= $row['email_sent'] ? 'Terkirim' : 'Email' ?></span>
+                                                        id="emailBtn<?= $row['id'] ?>"
+                                                        title="<?= !empty($row['email_sent']) ? 'QR sudah dikirim via email' : 'Kirim QR via email' ?>">
+                                                    <span><?= !empty($row['email_sent']) ? '✓' : '📧' ?></span>
+                                                    <span><?= !empty($row['email_sent']) ? 'Terkirim' : 'Email' ?></span>
                                                 </button>
                                             <?php endif; ?>
 
                                             <?php if(!empty($row['phone'])): ?>
-                                                <button class="btn-send <?= $row['wa_sent'] ? 'sent' : '' ?>" 
+                                                <button class="btn-send <?= !empty($row['wa_sent']) ? 'sent' : '' ?>" 
                                                         onclick="sendQR(<?= $row['id'] ?>, 'whatsapp')"
-                                                        id="waBtn<?= $row['id'] ?>">
-                                                    <span><?= $row['wa_sent'] ? '✓' : '💬' ?></span>
-                                                    <span><?= $row['wa_sent'] ? 'Terkirim' : 'WA' ?></span>
+                                                        id="waBtn<?= $row['id'] ?>"
+                                                        title="<?= !empty($row['wa_sent']) ? 'QR sudah dikirim via WhatsApp' : 'Kirim QR via WhatsApp' ?>">
+                                                    <span><?= !empty($row['wa_sent']) ? '✓' : '💬' ?></span>
+                                                    <span><?= !empty($row['wa_sent']) ? 'Terkirim' : 'WA' ?></span>
                                                 </button>
                                             <?php endif; ?>
+                                        <?php else: ?>
+                                            <a href="users.php?generate_qr=<?= $row['id'] ?>" 
+                                               class="btn-generate"
+                                               title="Generate QR Code untuk <?= htmlspecialchars($row['username']) ?>"
+                                               onclick="return confirm('Generate QR Code untuk <?= htmlspecialchars($row['username']) ?>?')">
+                                               <span>⚡</span>
+                                               <span>Generate QR</span>
+                                            </a>
                                         <?php endif; ?>
                                         
                                         <a href="users.php?delete=<?= $row['id'] ?>" 
                                            class="btn-delete"
-                                           onclick="return confirm('⚠️ Yakin ingin menghapus mahasiswa <?= esc($row['username']) ?>?\n\nNIM: <?= esc($row['nim']) ?>\n\nData yang dihapus tidak dapat dikembalikan!')">
+                                           title="Hapus mahasiswa <?= htmlspecialchars($row['username']) ?>"
+                                           onclick="return confirm('⚠️ KONFIRMASI PENGHAPUSAN\n\n📋 Data yang akan dihapus:\nNama: <?= htmlspecialchars($row['username']) ?>\nNIM: <?= htmlspecialchars($row['nim']) ?>\n\n⚠️ PERHATIAN:\n• Semua data voting mahasiswa ini akan dihapus\n• File QR Code akan dihapus\n• Data tidak dapat dikembalikan\n\nYakin ingin melanjutkan?')">
                                            <span>🗑️</span>
                                            <span>Hapus</span>
                                         </a>
@@ -885,7 +998,8 @@ $total_users = mysqli_num_rows($q);
         </div>
     </div>
 
-   <script>
+    <script>
+        // Search table function
         function searchTable() {
             const input = document.getElementById('searchInput');
             const filter = input.value.toLowerCase();
@@ -913,26 +1027,23 @@ $total_users = mysqli_num_rows($q);
             }
         }
 
-        // ⭐ TAMBAHKAN FUNGSI INI
+        // Show toast notification
         function showToast(message, type = 'success') {
             const toast = document.getElementById('toast');
             const toastIcon = document.getElementById('toastIcon');
             const toastMessage = document.getElementById('toastMessage');
 
-            // Set icon based on type
             toastIcon.textContent = type === 'success' ? '✓' : '⚠️';
             toastMessage.textContent = message;
 
-            // Set class
             toast.className = 'toast ' + type + ' show';
 
-            // Hide after 5 seconds
             setTimeout(() => {
                 toast.classList.remove('show');
             }, 5000);
         }
 
-        // ⭐ TAMBAHKAN FUNGSI INI
+        // Send QR Code function
         function sendQR(userId, method) {
             const btnId = method === 'email' ? 'emailBtn' + userId : 'waBtn' + userId;
             const btn = document.getElementById(btnId);
@@ -946,36 +1057,57 @@ $total_users = mysqli_num_rows($q);
             // Disable button sementara
             btn.disabled = true;
             btn.style.opacity = '0.6';
+            btn.style.cursor = 'wait';
+            
+            const originalHTML = btn.innerHTML;
             btn.innerHTML = '<span>⏳</span><span>Mengirim...</span>';
 
             // Kirim request
             fetch('send_qr.php?id=' + userId + '&method=' + method)
-                .then(response => response.json())
-                .then(data => {
+                .then(response => {
+                    // Log response untuk debug
+                    console.log('Response status:', response.status);
+                    console.log('Response headers:', response.headers);
+                    
+                    return response.text();
+                })
+                .then(text => {
+                    console.log('Response text:', text);
+                    
+                    // Coba parse JSON
+                    let data;
+                    try {
+                        data = JSON.parse(text);
+                    } catch (e) {
+                        console.error('JSON parse error:', e);
+                        console.error('Response was:', text);
+                        throw new Error('Server mengembalikan response yang tidak valid. Cek console untuk detail.');
+                    }
+                    
                     if (data.success) {
-                        // Jika WhatsApp, buka link WA
-                        if (method === 'whatsapp' && data.redirect) {
-                            window.open(data.redirect, '_blank');
-                        }
-
                         // Update button menjadi terkirim
                         btn.classList.add('sent');
                         btn.innerHTML = '<span>✓</span><span>Terkirim</span>';
                         btn.disabled = false;
                         btn.style.opacity = '1';
+                        btn.style.cursor = 'default';
                         
                         showToast(data.message, 'success');
+                        
+                        // Jika WhatsApp, buka link WA
+                        if (method === 'whatsapp' && data.redirect) {
+                            setTimeout(() => {
+                                window.open(data.redirect, '_blank');
+                            }, 500);
+                        }
                     } else {
                         // Kembalikan button
                         btn.disabled = false;
                         btn.style.opacity = '1';
-                        if (method === 'email') {
-                            btn.innerHTML = '<span>📧</span><span>Email</span>';
-                        } else {
-                            btn.innerHTML = '<span>💬</span><span>WA</span>';
-                        }
+                        btn.style.cursor = 'pointer';
+                        btn.innerHTML = originalHTML;
                         
-                        showToast(data.message, 'error');
+                        showToast(data.message || 'Gagal mengirim QR Code', 'error');
                     }
                 })
                 .catch(error => {
@@ -984,15 +1116,25 @@ $total_users = mysqli_num_rows($q);
                     // Kembalikan button
                     btn.disabled = false;
                     btn.style.opacity = '1';
-                    if (method === 'email') {
-                        btn.innerHTML = '<span>📧</span><span>Email</span>';
-                    } else {
-                        btn.innerHTML = '<span>💬</span><span>WA</span>';
-                    }
+                    btn.style.cursor = 'pointer';
+                    btn.innerHTML = originalHTML;
                     
-                    showToast('Terjadi kesalahan saat mengirim', 'error');
+                    showToast('Terjadi kesalahan: ' + error.message, 'error');
                 });
         }
+
+        // Auto-hide alerts after 5 seconds
+        document.addEventListener('DOMContentLoaded', function() {
+            const alerts = document.querySelectorAll('.success-alert, .error-alert');
+            alerts.forEach(alert => {
+                setTimeout(() => {
+                    alert.style.animation = 'slideIn 0.5s ease reverse';
+                    setTimeout(() => {
+                        alert.style.display = 'none';
+                    }, 500);
+                }, 5000);
+            });
+        });
     </script>
 </body>
 </html>

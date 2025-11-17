@@ -7,29 +7,30 @@
  */
 
 // ==========================================
-// PILIH METODE EMAIL (uncomment salah satu)
+// KONFIGURASI EMAIL GMAIL
 // ==========================================
 
-// OPTION 1: GMAIL (Recommended untuk production kecil)
 $email_config = [
     'provider' => 'gmail',
     'host' => 'smtp.gmail.com',
-    'username' => 'zxzztech@gmail.com',
-    'password' => 'rwjbuhexpxoggizw',
-    'from_email' => 'zxzztech@gmail.com',
-    'from_name' => 'E-Voting System',
-    'port' => 465,           // ⚠️ GANTI DARI 587 KE 465
-    'encryption' => 'ssl'    // ⚠️ GANTI DARI tls KE ssl
+    'username' => 'zxzztech@gmail.com',        // ✓ Email Anda
+    'password' => 'rwjbuhexpxoggizw',          // ✓ App Password Gmail
+    'from_email' => 'zxzztech@gmail.com',      // Email pengirim
+    'from_name' => 'E-Voting System',          // Nama pengirim
+    'port' => 465,                              // Port SSL
+    'encryption' => 'ssl'                       // SSL encryption
 ];
 
-// OPTION 2: MAILTRAP (Recommended untuk development/testing)
-// Daftar gratis di: https://mailtrap.io
+// ==========================================
+// ALTERNATIVE: MAILTRAP (Untuk Testing)
+// ==========================================
+// Uncomment jika ingin menggunakan Mailtrap untuk testing
 /*
 $email_config = [
     'provider' => 'mailtrap',
     'host' => 'smtp.mailtrap.io',
-    'username' => 'your-mailtrap-username', // ⚠️ GANTI INI
-    'password' => 'your-mailtrap-password', // ⚠️ GANTI INI
+    'username' => 'your-mailtrap-username',
+    'password' => 'your-mailtrap-password',
     'from_email' => 'noreply@evoting.test',
     'from_name' => 'E-Voting System',
     'port' => 2525,
@@ -37,7 +38,9 @@ $email_config = [
 ];
 */
 
-// OPTION 3: SMTP CUSTOM (cPanel, WHM, dll)
+// ==========================================
+// ALTERNATIVE: SMTP CUSTOM (cPanel/WHM)
+// ==========================================
 /*
 $email_config = [
     'provider' => 'custom',
@@ -55,7 +58,7 @@ $email_config = [
 // URL APLIKASI
 // ==========================================
 $app_config = [
-    'base_url' => 'http://localhost/evoting', // ⚠️ SESUAIKAN dengan URL server Anda
+    'base_url' => 'http://localhost/evoting',
     'app_name' => 'E-Voting System',
     'admin_email' => 'admin@example.com'
 ];
@@ -63,8 +66,8 @@ $app_config = [
 // ==========================================
 // DEBUG MODE
 // ==========================================
-// Set true untuk melihat debug SMTP, false untuk production
-$email_debug = true;
+// Set false untuk production
+$email_debug = false;
 
 // ==========================================
 // TEMPLATE EMAIL
@@ -105,6 +108,14 @@ function validateEmailConfig() {
     $errors = [];
     
     // Cek apakah masih menggunakan default value
+    if (empty($email_config['username'])) {
+        $errors[] = "⚠️ Email username kosong! Silakan isi di email_config.php";
+    }
+    
+    if (empty($email_config['password'])) {
+        $errors[] = "⚠️ Email password kosong! Silakan isi di email_config.php";
+    }
+    
     if (strpos($email_config['username'], 'your-') !== false) {
         $errors[] = "⚠️ Email username belum diubah! Silakan edit file email_config.php";
     }
@@ -176,33 +187,57 @@ function formatPhoneForWhatsApp($phone) {
 // ==========================================
 /*
 
-LANGKAH-LANGKAH SETUP GMAIL:
+📧 LANGKAH-LANGKAH SETUP GMAIL APP PASSWORD:
 
-1. Buka Google Account: https://myaccount.google.com/security
+1️⃣ AKTIFKAN 2-STEP VERIFICATION
+   • Buka: https://myaccount.google.com/security
+   • Klik "2-Step Verification"
+   • Ikuti langkah-langkahnya
+   • Verifikasi dengan nomor HP
 
-2. Aktifkan "2-Step Verification"
-   - Klik "2-Step Verification"
-   - Ikuti langkah-langkahnya
-   - Verifikasi dengan nomor HP
+2️⃣ GENERATE APP PASSWORD
+   • Buka: https://myaccount.google.com/apppasswords
+   • Pilih App: "Mail"
+   • Pilih Device: "Other (Custom name)"
+   • Ketik: "E-Voting System"
+   • Klik "Generate"
+   • Copy 16-digit password (format: xxxx xxxx xxxx xxxx)
 
-3. Generate App Password
-   - Buka: https://myaccount.google.com/apppasswords
-   - Pilih "App": Mail
-   - Pilih "Device": Other (Custom name)
-   - Ketik: "E-Voting System"
-   - Klik "Generate"
-   - Copy 16-digit password (format: xxxx xxxx xxxx xxxx)
+3️⃣ PASTE PASSWORD
+   • Paste password ke $email_config['password']
+   • TANPA SPASI!
+   • Contoh: 'abcdabcdabcdabcd'
 
-4. Paste password ke variable $email_config['password']
-   - TANPA SPASI
-   - Contoh: 'abcdabcdabcdabcd'
+4️⃣ TEST KIRIM EMAIL
+   • Login ke admin panel
+   • Klik tombol "Kirim Email" pada user
+   • Cek inbox penerima
 
-5. Test kirim email dari admin panel
+⚠️ TROUBLESHOOTING:
 
-TROUBLESHOOTING:
-- "SMTP Authentication failed" → App Password salah atau 2-Step belum aktif
-- "SMTP connect() failed" → Cek internet atau firewall block port 587
-- "Could not instantiate mail" → PHPMailer belum terinstall
+❌ "SMTP Authentication failed"
+   → App Password salah atau 2-Step belum aktif
+   → Pastikan copy password dengan benar (tanpa spasi)
+
+❌ "SMTP connect() failed"
+   → Cek koneksi internet
+   → Firewall mungkin block port 465
+   → Coba ganti port ke 587 dan encryption ke 'tls'
+
+❌ "Could not instantiate mail"
+   → PHPMailer belum terinstall
+   → Jalankan: composer require phpmailer/phpmailer
+
+❌ Server mengembalikan HTML error
+   → Cek error PHP di send_qr.php
+   → Aktifkan error reporting untuk debug
+   → Lihat log error di browser console
+
+✅ TIPS:
+   • Gunakan Mailtrap untuk testing (gratis)
+   • Jangan expose App Password di public repository
+   • Untuk production, gunakan SMTP dedicated service
+   • Set $email_debug = false untuk production
 
 */
 ?>
